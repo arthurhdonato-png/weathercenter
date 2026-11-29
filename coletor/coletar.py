@@ -506,7 +506,7 @@ def _ultimo_dia_citado(texto, publicado):
     """O texto do prognóstico cita os dias ("No domingo (29)"); o aviso vale até o fim do último dia citado."""
     pub = publicado.astimezone(BRT)
     ultimo = None
-    for d in re.findall(rf'{DIAS_SEMANA}\s*\((\d{{1,2}})\)', texto, re.I):
+    for d in re.findall(rf'{DIAS_SEMANA}\s*\((\d{{1,2}})\s*[º°o]?\)', texto, re.I):
         d = int(d)
         data = pub.replace(day=1, hour=23, minute=59, second=0, microsecond=0)
         mes, ano = pub.month, pub.year
@@ -576,15 +576,47 @@ def _alerta_rs(post_id, url, publicado, fim, nivel, nome_fonte, titulo, riscos, 
     }
 
 
+def _posts_lista_rs(lista):
+    """Posts da página "Avisos e alertas": [(caminho, id)]. O id estável é o número do recorte da miniatura
+    (ex.: 141716); sem miniatura, o sufixo hexadecimal do endereço ou o próprio endereço.
+    Os endereços novos não têm sufixo ("...-atualiza-as-condicoes-hidrologicas-para-os-proximos-dias")."""
+    lista = html.unescape(lista)
+    # A barra lateral tem "Avisos e alertas" e depois "Notícias": só a primeira parte interessa
+    noticias = re.search(r'<h[1-6][^>]*>\s*(?:<[^>]+>\s*)*Notícias\s*<', lista)
+    if noticias:
+        lista = lista[:noticias.start()]
+    posts, vistos = [], set()
+    blocos = re.split(r'<li\b', lista)
+    for b in blocos:
+        if not re.match(r'[^>]*class="media', b):  # só os itens da lista de publicações, não o menu
+            continue
+        for caminho in re.findall(r'href="(/[a-z0-9-]+)"', b):
+            if caminho in vistos or 'avisos-e-alertas' in caminho:
+                continue
+            vistos.add(caminho)
+            rec = re.search(r'/upload/recortes/\d+/\d+_(\d+)_TH\.', b)
+            hexa = re.search(r'-([0-9a-f]{12,13})$', caminho)
+            posts.append((caminho, rec[1] if rec else hexa[1] if hexa else caminho.strip('/')))
+    return posts
+
+
+def _tipo_mapa_rs(titulo, alt):
+    """'met' ou 'hidro' para os posts de mapa ("prognóstico meteorológico", "condições hidrológicas", "mapa met 25").
+    O título vale mais que o texto alternativo da imagem."""
+    for t in (sem_acento(titulo), sem_acento(alt)):
+        if re.search(r'(prognostico|condicoes|risco|areas?)\b[^.]*\bmeteorolog|mapa met', t):
+            return 'met'
+        if re.search(r'(prognostico|condicoes|risco|areas?)\b[^.]*\bhidrolog|mapa hidro', t):
+            return 'hidro'
+    return None
+
+
 def fonte_defesa_civil_rs():
     """Avisos publicados no site oficial da Defesa Civil RS (os mesmos das redes sociais):
     - mapas "Áreas com risco meteorológico" e "Áreas com risco hidrológico" (níveis por área, lidos da imagem);
     - alertas por cidade ("Risco MUITO ALTO de inundação em São Borja", com validade no texto)."""
     lista = baixar(DC_RS_LISTA, timeout=60).decode('utf-8', 'replace')
-    posts = []
-    for h in re.findall(r'href="(/[a-z0-9-]+-([0-9a-f]{12,13}))"', lista):
-        if h not in posts and 'avisos-e-alertas' not in h[0] and re.search(r'alerta|risco|progn|aviso|inundac|temporal|chuva', h[0]):
-            posts.append(h)
+    posts = _posts_lista_rs(lista)
     anteriores = {}
     for a in ANTERIOR['alertas']:
         if a.get('fonteId') == 'defesa-civil-rs' and a.get('postId'):
@@ -607,15 +639,16 @@ def fonte_defesa_civil_rs():
                 continue
             titulo, img, alt, paragrafos = _corpo_post(h)
             texto = ' '.join(paragrafos)
-            t = sem_acento(f'{titulo} {alt}')
-            tipo = 'met' if 'prognostico meteorologico' in t or 'mapa met' in t else \
-                'hidro' if 'prognostico hidrologico' in t or 'mapa hidro' in t else None
+            tipo = _tipo_mapa_rs(titulo, alt)
             if tipo and img:
                 # Só o mapa mais recente de cada tipo vale (a lista vem do mais novo para o mais velho)
                 if f'rs-mapa-{tipo}' in grupos_vistos:
                     continue
                 grupos_vistos.add(f'rs-mapa-{tipo}')
-                fim = _ultimo_dia_citado(texto, publicado) or publicado + timedelta(hours=48)
+                # Vigência: último dia citado no texto; sem dias citados, o mapa cobre o dia da publicação
+                # e os dois seguintes (ex.: publicado em 29/11, vigência "29/11 a 1º/12").
+                fim = _ultimo_dia_citado(texto, publicado) or (publicado.astimezone(BRT) + timedelta(days=2)).replace(
+                    hour=23, minute=59, second=0, microsecond=0).astimezone(UTC)
                 if fim < AGORA:
                     continue
                 import mapas_rs
