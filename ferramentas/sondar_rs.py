@@ -1,28 +1,27 @@
 #!/usr/bin/env python3
-"""Sonda temporária: baixa os posts de avisos da Defesa Civil RS (texto completo + imagens) para análise."""
-import gzip, html, os, re, urllib.request
+"""Sonda temporária: descobre a lista paginada de avisos da Defesa Civil RS."""
+import gzip, os, re, urllib.request, urllib.parse
 UA = 'WeatherCenter-coletor/1.0 (app de alertas sem fins comerciais)'
 B = 'https://www.defesacivil.rs.gov.br'
-def get(u):
-    req = urllib.request.Request(u, headers={'User-Agent': UA, 'Accept-Encoding': 'gzip'})
+def get(u, data=None, hdr=None):
+    h = {'User-Agent': UA, 'Accept-Encoding': 'gzip', **(hdr or {})}
+    req = urllib.request.Request(u, data=data, headers=h)
     with urllib.request.urlopen(req, timeout=40) as r:
         d = r.read()
         return gzip.decompress(d) if r.headers.get('Content-Encoding') == 'gzip' else d
 os.makedirs('sonda', exist_ok=True)
-for extra, nome in (('/rss', 'rss.xml'), ('/noticias', 'noticias.html'), ('/avisos-e-alertas-6ad7aa4f35d41?pagina=2', 'lista2.html')):
-    try: open('sonda/' + nome, 'wb').write(get(B + extra))
-    except Exception as e: print('ERRO', extra, e)
-lista = get(B + '/avisos-e-alertas-6ad7aa4f35d41').decode('utf-8', 'replace')
-open('sonda/lista.html', 'w').write(lista)
-posts = []
-for h in re.findall(r'href="(/[a-z0-9-]+-[0-9a-f]{12,13}(?:-[0-9a-f]{12,13})?)"', lista):
-    if h not in posts and 'avisos-e-alertas' not in h: posts.append(h)
-for i, p in enumerate(posts[:8]):
-    h = get(B + p).decode('utf-8', 'replace')
-    open(f'sonda/post{i}.html', 'w').write(h)
-    for img in sorted(set(re.findall(r'/upload/recortes/[0-9]+/[0-9_]+_(?:GD|GDO)\.(?:png|jpe?g)', h))):
-        nome = 'sonda/' + img.rsplit('/', 1)[1]
-        if not os.path.exists(nome):
-            open(nome, 'wb').write(get(B + img))
-    print(i, p)
-for m in re.findall(r'href="([^"]*(?:rss|RSS|feed)[^"]*)"', lista): print('RSS?', m)
+js = ''
+for u in ['/matriz_common/versions/2.1.5/js/procergs/matriz.global.ui.js', '/matriz_common/versions/2.1.5/js/procergs/jquery.matrizPagedList.js', '/matriz_common/versions/2.1.5/js/procergs/matriz.ui.js']:
+    try:
+        t = get(B + u).decode('utf-8', 'replace'); js += t
+        for m in re.finditer(r'(?i)pagedlist|source-uri|currentpage|pagesize|pagina', t):
+            pass
+        open('sonda/' + u.rsplit('/', 1)[1], 'w').write(t)
+    except Exception as e: print('ERRO', u, e)
+base = B + '/_service/conteudo/pagedlistfilho?id=107&templatename=pagina.listapagina.padrao'
+for i, (q, data) in enumerate([('', None), ('&currentPage=1&pageSize=10&ordem=RECENTES', None), ('&pagina=1&tamanho=10&ordem=RECENTES', None),
+                               ('&page=1&pagesize=10&ordem=RECENTES', None), ('', b'currentPage=1&pageSize=10&ordem=RECENTES'), ('', b'page=1&pageSize=10&ordem=RECENTES')]):
+    try:
+        d = get(base + q, data, {'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded'} if data else {'X-Requested-With': 'XMLHttpRequest'})
+        open(f'sonda/paged{i}.txt', 'wb').write(d); print(i, len(d), d[:200])
+    except Exception as e: print('ERRO', i, e)
